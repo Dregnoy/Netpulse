@@ -24,8 +24,9 @@ enum LocalNetworkHelper {
             }
 
             let name = String(cString: current.pointee.ifa_name)
-            let isUp = (Int32(current.pointee.ifa_flags) & IFF_UP) != 0
-            let isLoopback = (Int32(current.pointee.ifa_flags) & IFF_LOOPBACK) != 0
+            let flags = Int32(bitPattern: current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
             guard isUp, !isLoopback else { continue }
 
             var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
@@ -134,9 +135,10 @@ final class NetworkPathService: @unchecked Sendable {
             let lower = iface.name.lowercased()
             return lower.hasPrefix("utun") || lower.hasPrefix("ppp") || lower.hasPrefix("ipsec") || iface.type == .other
         }
-               let lan: (localIP: String?, gatewayIP: String?) = (kind == .wifi || kind == .wired)
+        let lan: (localIP: String?, gatewayIP: String?) = (kind == .wifi || kind == .wired)
             ? LocalNetworkHelper.detectLocalIPv4AndGateway()
             : (localIP: nil, gatewayIP: nil)
+
         return NetworkPathSnapshot(
             connectionType: kind,
             isConnected: path.status == .satisfied,

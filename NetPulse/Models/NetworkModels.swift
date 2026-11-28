@@ -92,8 +92,31 @@ enum DslLineHealth: String, Codable, Sendable {
     }
 }
 
+enum ModemVendor: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto
+    case airties
+    case keenetic
+    case tplink
+    case asus
+    case fiberOnt
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Otomatik Algıla"
+        case .airties: return "AirTies (Air5650TT)"
+        case .keenetic: return "Keenetic (RCI)"
+        case .tplink: return "TP-Link"
+        case .asus: return "Asus"
+        case .fiberOnt: return "Fiber ONT (Huawei/ZTE)"
+        }
+    }
+}
+
 struct ModemDslStats: Codable, Equatable, Sendable {
     var connected: Bool = false
+    var vendor: ModemVendor = .airties
     var routerModel: String?
     var firmware: String?
     var dslStatus: String?
@@ -106,6 +129,8 @@ struct ModemDslStats: Codable, Equatable, Sendable {
     var snrUpDb: Double?
     var attenDownDb: Double?
     var attenUpDb: Double?
+    var opticalRxDbm: Double?
+    var opticalTxDbm: Double?
     var lineHealth: DslLineHealth = .unknown
     var healthNote: String = "Henüz okunmadı."
     var readAt: TimeInterval = 0
@@ -114,9 +139,63 @@ struct ModemDslStats: Codable, Equatable, Sendable {
 
 struct ModemState: Codable, Equatable, Sendable {
     var credentialsSaved: Bool = false
+    var vendor: ModemVendor = .auto
     var savedHost: String?
     var savedUsername: String?
     var dslStats: ModemDslStats?
+}
+
+struct DslTrendSample: Codable, Equatable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var timestamp: TimeInterval
+    var crcErrors: Int?
+    var atucCrcErrors: Int?
+    var snrDownDb: Double?
+    var snrUpDb: Double?
+    var downlinkKbps: Int?
+}
+
+struct DslTrendSummary: Codable, Equatable, Sendable {
+    var sampleCount: Int
+    var windowMinutes: Int
+    var crcDeltaTotal: Int
+    var crcPerMinute: Double
+    var snrDropDb: Double
+    var earlyWarning: String?
+    var isCriticalTrend: Bool
+}
+
+enum HopTier: String, Codable, Sendable {
+    case localModem
+    case regionalTR
+    case internationalEU
+
+    var title: String {
+        switch self {
+        case .localModem: return "1. Yerel Modem"
+        case .regionalTR: return "2. Bölgesel TR / ISS"
+        case .internationalEU: return "3. Yurt Dışı (EU)"
+        }
+    }
+}
+
+struct MultiTargetHopResult: Codable, Equatable, Identifiable, Sendable {
+    var id: String { "\(tier.rawValue)-\(host)" }
+    var tier: HopTier
+    var name: String
+    var host: String
+    var port: UInt16
+    var reachable: Bool
+    var avgMs: Double?
+    var jitterMs: Double?
+    var lossPct: Double
+}
+
+struct MultiTargetDiagnosis: Codable, Equatable, Sendable {
+    var timestamp: TimeInterval
+    var bottleneckLayer: String
+    var verdict: String
+    var results: [MultiTargetHopResult]
 }
 
 enum ActionSafety: String, Codable, Sendable {

@@ -61,6 +61,7 @@ struct KeychainCredentialPayload: Codable, Equatable, Sendable {
     let host: String
     let username: String
     let password: String
+    let vendor: ModemVendor?
 }
 
 /// Modem giriş bilgilerini yalnızca iOS Keychain içinde donanım şifreli saklar; parolayı API/raporlara döndürmez.
@@ -73,7 +74,7 @@ final class KeychainVault: @unchecked Sendable {
         self.account = account
     }
 
-    func save(host: String, username: String, password: String) throws {
+    func save(host: String, username: String, password: String, vendor: ModemVendor = .auto) throws {
         let cleanHost = try validatePrivateLANHost(host)
         let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUser.isEmpty, cleanUser.count <= 64 else {
@@ -83,7 +84,7 @@ final class KeychainVault: @unchecked Sendable {
             throw ModemValidationError.passwordTooLong
         }
 
-        let payload = KeychainCredentialPayload(host: cleanHost, username: cleanUser, password: password)
+        let payload = KeychainCredentialPayload(host: cleanHost, username: cleanUser, password: password, vendor: vendor)
         let data = try JSONEncoder().encode(payload)
 
         let query: [String: Any] = [
@@ -129,12 +130,17 @@ final class KeychainVault: @unchecked Sendable {
               let validHost = try? validatePrivateLANHost(decoded.host) else {
             return nil
         }
-        return KeychainCredentialPayload(host: validHost, username: decoded.username, password: decoded.password)
+        return KeychainCredentialPayload(
+            host: validHost,
+            username: decoded.username,
+            password: decoded.password,
+            vendor: decoded.vendor ?? .auto
+        )
     }
 
-    func metadata() -> (saved: Bool, host: String?, username: String?) {
-        guard let loaded = load() else { return (false, nil, nil) }
-        return (true, loaded.host, loaded.username)
+    func metadata() -> (saved: Bool, host: String?, username: String?, vendor: ModemVendor) {
+        guard let loaded = load() else { return (false, nil, nil, .auto) }
+        return (true, loaded.host, loaded.username, loaded.vendor ?? .auto)
     }
 
     @discardableResult

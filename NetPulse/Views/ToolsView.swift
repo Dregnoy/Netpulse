@@ -195,9 +195,66 @@ struct ToolsView: View {
     }
 
     private var peeringSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Oyun, Toplantı & Yayın Peering Testi")
-                .font(.subheadline.weight(.bold))
+        VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Katman Karşılaştırması (Modem → TR → EU)")
+                            .font(.subheadline.weight(.bold))
+                        Text("Sorunun modemde mi, yurt içi ISS çıkışında mı, yoksa yurt dışında mı olduğunu paralel ölçer.")
+                            .font(.caption)
+                            .foregroundStyle(Color.npMuted)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await vm.runMultiTargetComparison() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if vm.isRunningMultiTarget { ProgressView().scaleEffect(0.75) }
+                            Text(vm.isRunningMultiTarget ? "Ölçülüyor" : "Katmanları Ölç")
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.npGreen)
+                    .disabled(vm.isRunningMultiTarget)
+                }
+
+                if let diag = vm.multiTargetDiag {
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: diag.bottleneckLayer,
+                            tone: diag.bottleneckLayer == "Tüm Katmanlar Dengeli" ? .safe : .warn
+                        )
+                        Text(diag.verdict)
+                            .font(.caption)
+                            .foregroundStyle(Color.npMuted)
+                    }
+
+                    ForEach(diag.results) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.caption.weight(.semibold))
+                                Text("\(item.tier.title) • \(item.host)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(Color.npMuted)
+                            }
+                            Spacer()
+                            Text(item.reachable ? String(format: "%.1f ms", item.avgMs ?? 0) : "Kayıp")
+                                .font(.system(.caption, design: .monospaced).weight(.bold))
+                                .foregroundStyle(item.reachable ? ((item.avgMs ?? 0) >= 85 ? Color.npAmber : Color.npGreen) : Color.npRed)
+                        }
+                        .padding(8)
+                        .background(Color.npBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+            .npCard()
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Oyun, Toplantı & Yayın Peering Testi")
+                    .font(.subheadline.weight(.bold))
 
             Picker("Profil", selection: $vm.peeringProfile) {
                 ForEach(PeeringProfile.allCases) { p in
@@ -245,5 +302,6 @@ struct ToolsView: View {
             }
         }
         .npCard()
+        }
     }
 }

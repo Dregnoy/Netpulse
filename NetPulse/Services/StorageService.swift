@@ -3,7 +3,18 @@ import Foundation
 struct PersistedStoreData: Codable, Sendable {
     var samples: [TelemetrySample] = []
     var incidents: [IncidentRecord] = []
+    var dslSamples: [DslTrendSample] = []
     var settings: AppSettings = AppSettings()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        samples = try c.decodeIfPresent([TelemetrySample].self, forKey: .samples) ?? []
+        incidents = try c.decodeIfPresent([IncidentRecord].self, forKey: .incidents) ?? []
+        dslSamples = try c.decodeIfPresent([DslTrendSample].self, forKey: .dslSamples) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+    }
 }
 
 actor StorageService {
@@ -47,6 +58,32 @@ actor StorageService {
 
     func recentSamples(limit: Int = 180) -> [TelemetrySample] {
         Array(store.samples.suffix(limit))
+    }
+
+    func recordDslSample(_ stats: ModemDslStats) {
+        guard stats.connected,
+              stats.crcErrors != nil || stats.snrDownDb != nil || stats.downlinkKbps != nil else {
+            return
+        }
+        let point = DslTrendSample(
+            timestamp: stats.readAt > 0 ? stats.readAt : Date().timeIntervalSince1970,
+            crcErrors: stats.crcErrors,
+            atucCrcErrors: stats.atucCrcErrors,
+            snrDownDb: stats.snrDownDb,
+            snrUpDb: stats.snrUpDb,
+            downlinkKbps: stats.downlinkKbps
+        )
+        store.dslSamples.append(point)
+        let cutoff = point.timestamp - 24 * 3600
+        store.dslSamples.removeAll { $0.timestamp < cutoff }
+        if store.dslSamples.count > 300 {
+            store.dslSamples.removeFirst(store.dslSamples.count - 300)
+        }
+        persist()
+    }
+
+    func recentDslSamples(limit: Int = 60) -> [DslTrendSample] {
+        Array(store.dslSamples.suffix(limit))
     }
 
     func recordTick(sample: TelemetrySample, diagnosis: DiagnosisReport) {

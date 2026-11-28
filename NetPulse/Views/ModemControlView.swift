@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct ModemControlView: View {
@@ -8,6 +9,7 @@ struct ModemControlView: View {
             upnpWanCard
             keychainCard
             dslTelemetryCard
+            dslTrendCard
         }
     }
 
@@ -69,6 +71,23 @@ struct ModemControlView: View {
             Text("Şifre yalnızca iOS Keychain kasasında şifreli saklanır; raporlara veya loglara yazılmaz.")
                 .font(.caption)
                 .foregroundStyle(Color.npMuted)
+
+            HStack {
+                Text("Modem / ONT Markası")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.npMuted)
+                Spacer()
+                Picker("Modem Tipi", selection: $vm.modemVendorInput) {
+                    ForEach(ModemVendor.allCases) { v in
+                        Text(v.title).tag(v)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.npBg)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             TextField("Modem IP (örn. 192.168.2.1)", text: $vm.modemHostInput)
                 .keyboardType(.numbersAndPunctuation)
@@ -168,6 +187,13 @@ struct ModemControlView: View {
                         )
                     }
 
+                    if d.opticalRxDbm != nil || d.opticalTxDbm != nil {
+                        dslBox(
+                            "Fiber Optik Güç (RX / TX)",
+                            "\(d.opticalRxDbm.map { String(format: "%.1f", $0) } ?? "—") / \(d.opticalTxDbm.map { String(format: "%.1f", $0) } ?? "—") dBm"
+                        )
+                    }
+
                     HStack(spacing: 8) {
                         StatusPill(text: d.lineHealth.label, tone: dslTone(d.lineHealth))
                         Text("\(d.healthNote) (Zayıflama: \(d.attenDownDb.map { String(format: "%.1f", $0) } ?? "—")/\(d.attenUpDb.map { String(format: "%.1f", $0) } ?? "—") dB • FW: \(d.firmware ?? "—"))")
@@ -204,6 +230,54 @@ struct ModemControlView: View {
             }
         }
         .npCard()
+    }
+
+    @ViewBuilder
+    private var dslTrendCard: some View {
+        if let trend = vm.dslTrendSummary, trend.sampleCount >= 1 {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("CRC Artış Hızı & SNR Trendi (30 dk)")
+                        .font(.subheadline.weight(.bold))
+                    Spacer()
+                    StatusPill(
+                        text: trend.isCriticalTrend ? "Kritik Artış" : (trend.earlyWarning != nil ? "Uyarı" : "Stabil"),
+                        tone: trend.isCriticalTrend ? .bad : (trend.earlyWarning != nil ? .warn : .safe)
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    dslBox("Yeni CRC (Δ)", "+\(trend.crcDeltaTotal) (\(String(format: "%.1f", trend.crcPerMinute))/dk)")
+                    dslBox("SNR Düşüşü", String(format: "%.1f dB", trend.snrDropDb))
+                }
+
+                if let warn = trend.earlyWarning {
+                    Text(warn)
+                        .font(.caption)
+                        .foregroundStyle(trend.isCriticalTrend ? Color(red: 252 / 255, green: 165 / 255, blue: 165 / 255) : Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255))
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background((trend.isCriticalTrend ? Color.npRed : Color.npAmber).opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+
+                let snrPoints = vm.dslTrendSamples.filter { $0.snrDownDb != nil }
+                if snrPoints.count >= 2 {
+                    Chart(snrPoints) { pt in
+                        if let snr = pt.snrDownDb {
+                            LineMark(
+                                x: .value("Saat", Date(timeIntervalSince1970: pt.timestamp)),
+                                y: .value("SNR dB", snr)
+                            )
+                            .foregroundStyle(Color.npBlue)
+                        }
+                    }
+                    .chartYAxisLabel("dB")
+                    .frame(height: 120)
+                }
+            }
+            .npCard()
+        }
     }
 
     private func dslBox(_ title: String, _ val: String) -> some View {

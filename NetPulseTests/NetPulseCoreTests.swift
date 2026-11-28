@@ -201,4 +201,76 @@ final class NetPulseCoreTests: XCTestCase {
         incs = await store.recentIncidents()
         XCTAssertEqual(incs.count, 1) // 2. ardışık kötü tick olayı açar
     }
+
+    func testKeeneticAndFiberOntParsers() {
+        let keeneticJSON = """
+        {
+            "product": "Keenetic Extra DSL",
+            "firmware": "4.1.7",
+            "state": "up",
+            "connected": true,
+            "downstream": 51200,
+            "upstream": 10240,
+            "snr-margin": 11.5,
+            "attenuation": 14.2,
+            "crc": 18,
+            "atuc-crc": 2
+        }
+        """.data(using: .utf8)!
+        let kStats = KeeneticModemClient.parseKeeneticDslJSON(keeneticJSON)
+        XCTAssertNotNil(kStats)
+        XCTAssertEqual(kStats?.vendor, .keenetic)
+        XCTAssertEqual(kStats?.routerModel, "Keenetic Extra DSL")
+        XCTAssertEqual(kStats?.downlinkKbps, 51200)
+        XCTAssertEqual(kStats?.snrDownDb, 11.5)
+        XCTAssertEqual(kStats?.crcErrors, 18)
+        XCTAssertEqual(kStats?.lineHealth, .good)
+
+        let ontHTML = "<tr><td>RxPower</td><td>-28.4 dBm</td></tr><tr><td>TxPower</td><td>2.1 dBm</td></tr>"
+        let (rx, tx) = FiberOntModemClient.parseOpticalPowerText(ontHTML.replacingOccurrences(of: "</td><td>", with: ": "))
+        XCTAssertEqual(rx, -28.4)
+        XCTAssertEqual(tx, 2.1)
+        let (health, _) = FiberOntModemClient.evaluateOpticalHealth(rxDbm: rx)
+        XCTAssertEqual(health, .bad)
+    }
+
+    func testDslTrendAnalyzerAndMultiHopEvaluation() {
+        let now = 1_795_500_000.0
+        let samples: [DslTrendSample] = [
+            DslTrendSample(timestamp: now - 1200, crcErrors: 100, atucCrcErrors: 5, snrDownDb: 11.5, snrUpDb: 8.5, downlinkKbps: 23385),
+            DslTrendSample(timestamp: now - 600, crcErrors: 450, atucCrcErrors: 9, snrDownDb: 9.2, snrUpDb: 8.1, downlinkKbps: 23385),
+            DslTrendSample(timestamp: now, crcErrors: 950, atucCrcErrors: 14, snrDownDb: 7.8, snrUpDb: 7.9, downlinkKbps: 23385),
+        ]
+        let trend = DslTrendAnalyzer.analyze(samples: samples, windowMinutes: 30)
+        XCTAssertEqual(trend.crcDeltaTotal, 850)
+        XCTAssertTrue(trend.isCriticalTrend)
+        XCTAssertNotNil(trend.earlyWarning)
+        XCTAssertEqual(trend.snrDropDb, 3.7, accuracy: 0.05)
+
+        // Sayaç sıfırlanması (ör. modem reboot) negatif fark olarak sayılmaz
+        let resetSamples: [DslTrendSample] = [
+            DslTrendSample(timestamp: now - 300, crcErrors: 5000, atucCrcErrors: 0, snrDownDb: 10.5, snrUpDb: 8.0, downlinkKbps: 23385),
+            DslTrendSample(timestamp: now, crcErrors: 12, atucCrcErrors: 0, snrDownDb: 10.6, snrUpDb: 8.0, downlinkKbps: 23385),
+        ]
+        let resetTrend = DslTrendAnalyzer.analyze(samples: resetSamples, windowMinutes: 30)
+        XCTAssertEqual(resetTrend.crcDeltaTotal, 0)
+        XCTAssertFalse(resetTrend.isCriticalTrend)
+
+        // Çoklu hedef katman ayrımı
+        let intlIssue = [
+            MultiTargetHopResult(tier: .localModem, name: "Modem", host: "192.168.2.1", port: 80, reachable: true, avgMs: 2.5, jitterMs: 0.3, lossPct: 0),
+            MultiTargetHopResult(tier: .regionalTR, name: "TR Edge", host: "1.1.1.1", port: 443, reachable: true, avgMs: 14.0, jitterMs: 1.0, lossPct: 0),
+            MultiTargetHopResult(tier: .internationalEU, name: "EU Game", host: "185.40.65.1", port: 443, reachable: true, avgMs: 135.0, jitterMs: 15.0, lossPct: 0),
+        ]
+        let evalEU = MultiHopProbeService.evaluate(results: intlIssue)
+        XCTAssertEqual(evalEU.bottleneckLayer, "Yurt Dışı Çıkış / Peering")
+
+        let localIssue = [
+            MultiTargetHopResult(tier: .localModem, name: "Modem", host: "192.168.2.1", port: 80, reachable: true, avgMs: 55.0, jitterMs: 18.0, lossPct: 0),
+            MultiTargetHopResult(tier: .regionalTR, name: "TR Edge", host: "1.1.1.1", port: 443, reachable: true, avgMs: 70.0, jitterMs: 18.0, lossPct: 0),
+            MultiTargetHopResult(tier: .internationalEU, name: "EU Game", host: "185.40.65.1", port: 443, reachable: true, avgMs: 95.0, jitterMs: 18.0, lossPct: 0),
+        ]
+        let evalLocal = MultiHopProbeService.evaluate(results: localIssue)
+        XCTAssertEqual(evalLocal.bottleneckLayer, "Ev Ağı / Modem")
+    }
 }

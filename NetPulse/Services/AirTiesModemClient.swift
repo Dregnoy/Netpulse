@@ -129,7 +129,8 @@ enum AirTiesLoginError: LocalizedError, Equatable {
 }
 
 /// AirTies (Air5650TT / Air5650v3TT vb.) gerçek web RPC istemcisi.
-final class AirTiesModemClient: Sendable {
+final class AirTiesModemClient: ModemClient, Sendable {
+    var vendor: ModemVendor { .airties }
     static func parseLoginErrorMessage(finalURL: String, body: String) -> String? {
         let combined = "\(finalURL)\n\(body)"
         if let regex = try? NSRegularExpression(pattern: #"errorcode=(\d+)"#, options: [.caseInsensitive]),

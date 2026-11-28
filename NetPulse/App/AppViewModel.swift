@@ -38,6 +38,7 @@ final class AppViewModel: ObservableObject {
     @Published var bufferbloat: BufferbloatResult?
     @Published var peeringProfile: PeeringProfile = .oyun
     @Published var peeringReport: PeeringReport?
+    @Published var multiTargetDiag: MultiTargetDiagnosis?
 
     @Published var incidents: [IncidentRecord] = []
     @Published var heatmap24h: [HourlyBucket] = []
@@ -45,11 +46,14 @@ final class AppViewModel: ObservableObject {
     @Published var reportFileURL: URL?
 
     // Modem formu ve durumlar
+    @Published var modemVendorInput: ModemVendor = .auto
     @Published var modemHostInput: String = ""
     @Published var modemUserInput: String = "admin"
     @Published var modemPassInput: String = ""
     @Published var modemSaveFeedback: String?
     @Published var modemSaveSuccess: Bool = false
+    @Published var dslTrendSamples: [DslTrendSample] = []
+    @Published var dslTrendSummary: DslTrendSummary?
 
     @Published var isDiagnosing: Bool = false
     @Published var isSavingModem: Bool = false
@@ -57,6 +61,7 @@ final class AppViewModel: ObservableObject {
     @Published var isRunningDns: Bool = false
     @Published var isRunningBloat: Bool = false
     @Published var isRunningPeering: Bool = false
+    @Published var isRunningMultiTarget: Bool = false
     @Published var statusBanner: (text: String, isError: Bool)?
 
     @Published var pendingConfirm: RecommendedAction?
@@ -99,6 +104,8 @@ final class AppViewModel: ObservableObject {
         monitorTask = Task { [weak self] in
             guard let self else { return }
             self.history = await self.storage.recentSamples(limit: 120)
+            self.dslTrendSamples = await self.storage.recentDslSamples(limit: 60)
+            self.dslTrendSummary = DslTrendAnalyzer.analyze(samples: self.dslTrendSamples)
             await self.refreshReportsData()
             await self.collectTick(pingCount: 2, refreshUpnp: true, pinDeep: false)
 
@@ -113,6 +120,9 @@ final class AppViewModel: ObservableObject {
                 self.tickCounter += 1
                 let refreshUpnp = self.tickCounter % 6 == 0
                 await self.collectTick(pingCount: 2, refreshUpnp: refreshUpnp, pinDeep: false)
+                if self.tickCounter % 12 == 0, self.vault.metadata().saved {
+                    await self.refreshDslStats(silent: true)
+                }
                 if self.tickCounter % 4 == 0 {
                     await self.refreshReportsData()
                 }
@@ -130,10 +140,12 @@ final class AppViewModel: ObservableObject {
         let meta = vault.metadata()
         modemState = ModemState(
             credentialsSaved: meta.saved,
+            vendor: meta.vendor,
             savedHost: meta.host,
             savedUsername: meta.username,
             dslStats: modemState.dslStats
         )
+        modemVendorInput = meta.vendor
         if let host = meta.host, !host.isEmpty {
             modemHostInput = host
         } else if modemHostInput.isEmpty, let gw = pathSnapshot.inferredGatewayIP {
@@ -191,7 +203,8 @@ final class AppViewModel: ObservableObject {
             history: history,
             bufferbloat: bufferbloat,
             upnpInfo: upnpInfo,
-            modemState: modemState
+            modemState: modemState,
+            dslTrend: dslTrendSummary
         )
 
         history.append(sample)
@@ -240,7 +253,12 @@ final class AppViewModel: ObservableObject {
         modemSaveFeedback = nil
         defer { isSavingModem = false }
 
-        let stats = await modemClient.readDslStats(host: cleanHost, username: user, password: pwd)
+        let (detectedVendor, stats) = await ModemClientRegistry.detectAndRead(
+            host: cleanHost,
+            username: user,
+            password: pwd,
+            preferredVendor: modemVendorInput
+        )
         guard stats.connected else {
             modemSaveFeedback = stats.error ?? "Modem girişi doğrulanamadı."
             modemSaveSuccess = false
@@ -249,7 +267,7 @@ final class AppViewModel: ObservableObject {
         }
 
         do {
-            try vault.save(host: cleanHost, username: user, password: pwd)
+            try vault.save(host: cleanHost, username: user, password: pwd, vendor: detectedVendor)
         } catch {
             modemSaveFeedback = error.localizedDescription
             modemSaveSuccess = false
@@ -259,21 +277,26 @@ final class AppViewModel: ObservableObject {
         modemPassInput = ""
         modemSaveFeedback = nil
         modemSaveSuccess = true
+        modemVendorInput = detectedVendor
         modemState = ModemState(
             credentialsSaved: true,
+            vendor: detectedVendor,
             savedHost: cleanHost,
             savedUsername: user,
             dslStats: stats
         )
+        await storage.recordDslSample(stats)
+        dslTrendSamples = await storage.recentDslSamples(limit: 60)
+        dslTrendSummary = DslTrendAnalyzer.analyze(samples: dslTrendSamples)
         recomputeDiagnosisWithCurrentState()
-        showToast("Modem bilgisi iOS Keychain'e kaydedildi ve DSL okundu.", isError: false)
+        showToast("\(detectedVendor.title) iOS Keychain'e kaydedildi ve hat okundu.", isError: false)
     }
 
     func deleteModemCredentials() {
         _ = vault.delete()
         modemSaveFeedback = nil
         modemSaveSuccess = false
-        modemState = ModemState(credentialsSaved: false, savedHost: nil, savedUsername: nil, dslStats: nil)
+        modemState = ModemState(credentialsSaved: false, vendor: .auto, savedHost: nil, savedUsername: nil, dslStats: nil)
         recomputeDiagnosisWithCurrentState()
         showToast("Kayıtlı modem şifresi Keychain'den silindi.", isError: false)
     }
@@ -290,13 +313,24 @@ final class AppViewModel: ObservableObject {
         isReadingDsl = true
         defer { isReadingDsl = false }
 
-        let stats = await modemClient.readDslStats(host: creds.host, username: creds.username, password: creds.password)
+        let activeVendor = creds.vendor ?? modemState.vendor
+        let stats = await ModemClientRegistry.client(for: activeVendor).readDslStats(
+            host: creds.host,
+            username: creds.username,
+            password: creds.password
+        )
         modemState = ModemState(
             credentialsSaved: true,
+            vendor: activeVendor,
             savedHost: creds.host,
             savedUsername: creds.username,
             dslStats: stats
         )
+        if stats.connected {
+            await storage.recordDslSample(stats)
+            dslTrendSamples = await storage.recentDslSamples(limit: 60)
+            dslTrendSummary = DslTrendAnalyzer.analyze(samples: dslTrendSamples)
+        }
         recomputeDiagnosisWithCurrentState()
 
         if !silent {
@@ -333,7 +367,8 @@ final class AppViewModel: ObservableObject {
                     showToast("Modemi yeniden başlatmak için önce giriş bilgilerini kaydedin.", isError: true)
                     return
                 }
-                let res = await modemClient.rebootModem(
+                let cli = ModemClientRegistry.client(for: creds.vendor ?? modemState.vendor)
+                let res = await cli.rebootModem(
                     host: creds.host,
                     username: creds.username,
                     password: creds.password,
@@ -400,6 +435,15 @@ final class AppViewModel: ObservableObject {
         showToast("Peering testi tamamlandı.", isError: false)
     }
 
+    func runMultiTargetComparison() async {
+        guard !isRunningMultiTarget else { return }
+        isRunningMultiTarget = true
+        defer { isRunningMultiTarget = false }
+        let res = await MultiHopProbeService.runComparison(gatewayIP: effectiveGatewayIP)
+        multiTargetDiag = res
+        showToast("Katman analizi: \(res.bottleneckLayer)", isError: false)
+    }
+
     func refreshReportsData() async {
         incidents = await storage.recentIncidents(limit: 25, days: 7)
         heatmap24h = await storage.hourlyHeatmap(hours: 24)
@@ -451,7 +495,8 @@ final class AppViewModel: ObservableObject {
             history: Array(history.dropLast()),
             bufferbloat: bufferbloat,
             upnpInfo: upnpInfo,
-            modemState: modemState
+            modemState: modemState,
+            dslTrend: dslTrendSummary
         )
         diagnosis = updated
         if pinnedDeepDiagnosis != nil {

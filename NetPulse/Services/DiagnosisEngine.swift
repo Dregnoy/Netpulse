@@ -7,7 +7,8 @@ enum DiagnosisEngine {
         history: [TelemetrySample] = [],
         bufferbloat: BufferbloatResult? = nil,
         upnpInfo: UpnpRouterInfo? = nil,
-        modemState: ModemState? = nil
+        modemState: ModemState? = nil,
+        dslTrend: DslTrendSummary? = nil
     ) -> DiagnosisReport {
         var score = 100
         var causes: [RootCause] = []
@@ -91,6 +92,30 @@ enum DiagnosisEngine {
                         severity: .warning,
                         title: "DSL Hattında Orta Düzey Gürültü",
                         evidence: "SNR: \(dsl.snrDownDb.map { String(format: "%.1f", $0) } ?? "—") dB • CRC Hata: \(dsl.crcErrors ?? 0)."
+                    )
+                )
+            }
+        }
+
+        // 2b. CRC Artış Hızı & Kopma Öngörüsü
+        if let trend = dslTrend, let warnMsg = trend.earlyWarning {
+            score -= trend.isCriticalTrend ? 20 : 10
+            causes.append(
+                RootCause(
+                    layer: .modemWan,
+                    severity: trend.isCriticalTrend ? .critical : .warning,
+                    title: trend.isCriticalTrend ? "DSL Hat Kopma Riski (Hızlı CRC Artışı)" : "DSL SNR / CRC Bozulma Trendi",
+                    evidence: warnMsg
+                )
+            )
+            if trend.isCriticalTrend {
+                addAction(
+                    RecommendedAction(
+                        actionID: .modemReboot,
+                        label: "Modemi Yeniden Başlat (Yeniden Sync)",
+                        description: "Hızlı CRC artışı tespit edildi; yeniden başlatma ile temiz senkron denenir.",
+                        safety: .disruptive,
+                        requiresConfirmation: true
                     )
                 )
             }

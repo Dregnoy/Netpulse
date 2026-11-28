@@ -14,7 +14,7 @@ private final class UpnpDescriptorParser: NSObject, XMLParserDelegate {
     func parse(_ data: Data) {
         let parser = XMLParser(data: data)
         parser.delegate = self
-        parser.parse()
+        _ = parser.parse()
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -66,7 +66,7 @@ private final class SoapValuesParser: NSObject, XMLParserDelegate {
     func parse(_ data: Data) -> [String: String] {
         let parser = XMLParser(data: data)
         parser.delegate = self
-        parser.parse()
+        _ = parser.parse()
         return values
     }
 
