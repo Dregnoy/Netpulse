@@ -27,7 +27,11 @@ targets:
       - path: NetPulse/Models
       - path: NetPulse/Services
       - path: NetPulse/Views
+      - path: NetPulse/Shared
+      - path: NetPulse/Intents
       - path: NetPulse/Resources/Assets.xcassets
+    dependencies:
+      - target: NetPulseWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.netpulse.ios
@@ -35,6 +39,23 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: "NO"
+        SUPPORTS_MACCATALYST: "NO"
+
+  NetPulseWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: NetPulseWidget
+        excludes:
+          - Info.plist
+      - path: NetPulse/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.netpulse.ios.widget
+        INFOPLIST_FILE: NetPulseWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SKIP_INSTALL: "YES"
         SUPPORTS_MACCATALYST: "NO"
 
   NetPulseTests:
@@ -57,6 +78,7 @@ schemes:
     build:
       targets:
         NetPulse: all
+        NetPulseWidget: all
         NetPulseTests: [test]
     test:
       config: Debug

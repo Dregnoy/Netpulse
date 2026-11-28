@@ -273,4 +273,41 @@ final class NetPulseCoreTests: XCTestCase {
         let evalLocal = MultiHopProbeService.evaluate(results: localIssue)
         XCTAssertEqual(evalLocal.bottleneckLayer, "Ev Ağı / Modem")
     }
+
+    func testWidgetSnapshotRoundtripAndCompanionDecoding() throws {
+        let snap = WidgetSnapshot(
+            healthScore: 91,
+            statusLabel: "Sağlıklı",
+            connectionKind: "Wi-Fi",
+            modemMs: 2.4,
+            internetMs: 19.2,
+            dnsMs: 12.1,
+            snrDownDb: 9.5,
+            crcRatePerMin: 1.2,
+            trendStatus: "stable",
+            opticalRxDbm: nil
+        )
+        AppGroupStore.saveSnapshot(snap)
+        let loaded = AppGroupStore.loadSnapshot()
+        XCTAssertEqual(loaded.healthScore, 91)
+        XCTAssertEqual(loaded.connectionKind, "Wi-Fi")
+        XCTAssertEqual(loaded.snrDownDb ?? 0, 9.5, accuracy: 0.01)
+
+        let json = """
+        {
+          "timestamp": 1700000000,
+          "pc_name": "DESKTOP-HOME",
+          "health_score": 88,
+          "status": "healthy",
+          "headline": "Ağ Sağlıklı",
+          "lan_devices": [{"ip": "192.168.1.1", "mac": "aa:bb", "vendor": "AirTies", "is_gateway": true, "is_self": false}],
+          "heavy_processes": [{"pid": 1234, "name": "steam.exe", "category_label": "Oyun", "download_mbps": 45.2, "upload_mbps": 1.1}]
+        }
+        """
+        let decoded = try JSONDecoder().decode(CompanionSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.pcName, "DESKTOP-HOME")
+        XCTAssertEqual(decoded.healthScore, 88)
+        XCTAssertEqual(decoded.lanDevices.count, 1)
+        XCTAssertEqual(decoded.heavyProcesses.first?.name, "steam.exe")
+    }
 }

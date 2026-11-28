@@ -5,6 +5,10 @@ struct NetPulseApp: App {
     @StateObject private var vm = AppViewModel()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // Background refresh task handler is wired on launch via AppViewModel helper
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack(alignment: .bottom) {
@@ -63,6 +67,7 @@ struct NetPulseApp: App {
                 Text(action.description)
             }
             .task {
+                vm.registerBackgroundTasksIfNeeded()
                 vm.startMonitoring()
             }
             .onChange(of: scenePhase) { _, phase in
@@ -70,6 +75,7 @@ struct NetPulseApp: App {
                     vm.startMonitoring()
                 } else if phase == .background {
                     vm.stopMonitoring()
+                    NotificationAndBgService.scheduleNextRefresh()
                 }
             }
         }

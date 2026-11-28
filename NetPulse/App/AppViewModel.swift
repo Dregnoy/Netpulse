@@ -1,5 +1,7 @@
+import ActivityKit
 import Foundation
 import SwiftUI
+import WidgetKit
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -62,6 +64,13 @@ final class AppViewModel: ObservableObject {
     @Published var isRunningBloat: Bool = false
     @Published var isRunningPeering: Bool = false
     @Published var isRunningMultiTarget: Bool = false
+    @Published var notificationsEnabled: Bool = UserDefaults.standard.bool(forKey: "np_notifications_enabled")
+    @Published var companionHostInput: String = UserDefaults.standard.string(forKey: "np_companion_host") ?? ""
+    @Published var companionPortInput: Int = (UserDefaults.standard.object(forKey: "np_companion_port") as? Int) ?? 8766
+    @Published var companionTokenInput: String = UserDefaults.standard.string(forKey: "np_companion_token") ?? ""
+    @Published var companionSnapshot: CompanionSnapshot?
+    @Published var companionError: String?
+    @Published var isSyncingCompanion: Bool = false
     @Published var statusBanner: (text: String, isError: Bool)?
 
     @Published var pendingConfirm: RecommendedAction?
@@ -69,12 +78,14 @@ final class AppViewModel: ObservableObject {
     private let pathService = NetworkPathService()
     private let upnpService = UpnpWanService()
     private let modemClient = AirTiesModemClient()
+    private let companionService = CompanionSyncService()
     private let vault = KeychainVault()
     private let storage = StorageService()
 
     private var monitorTask: Task<Void, Never>?
     private var tickCounter = 0
     private var hasAutoReadDsl = false
+    private var hasRegisteredBgTask = false
 
     var activeDiagnosis: DiagnosisReport? {
         pinnedDeepDiagnosis ?? diagnosis
@@ -375,6 +386,9 @@ final class AppViewModel: ObservableObject {
                     confirmed: confirmed
                 )
                 showToast(res.message, isError: !res.ok)
+                if res.ok {
+                    await runRebootLiveActivity()
+                }
             case .runDnsTest:
                 selectedTab = .tools
                 selectedTool = .dns
@@ -420,9 +434,21 @@ final class AppViewModel: ObservableObject {
         guard !isRunningBloat else { return }
         isRunningBloat = true
         defer { isRunningBloat = false }
+        let activity = startLiveActivity(
+            kind: "bufferbloat",
+            phaseTitle: "Bufferbloat Testi",
+            detail: "Yük altında gecikme ölçülüyor...",
+            remainingSeconds: 12
+        )
         let res = await BufferbloatService.runTest()
         bufferbloat = res
         recomputeDiagnosisWithCurrentState()
+        await endLiveActivity(
+            activity,
+            phaseTitle: "Bufferbloat: Not \(res.grade)",
+            detail: res.summary,
+            isCompleted: true
+        )
         showToast("Bufferbloat testi tamamlandı (Not: \(res.grade)).", isError: res.error != nil)
     }
 
@@ -502,6 +528,181 @@ final class AppViewModel: ObservableObject {
         if pinnedDeepDiagnosis != nil {
             pinnedDeepDiagnosis = updated
         }
+        syncWidgetSnapshot()
+    }
+
+    func registerBackgroundTasksIfNeeded() {
+        guard !hasRegisteredBgTask else { return }
+        hasRegisteredBgTask = true
+        NotificationAndBgService.registerBackgroundTasks { [weak self] in
+            guard let self else { return false }
+            return await self.runBackgroundRefresh()
+        }
+    }
+
+    func toggleNotifications(_ enabled: Bool) {
+        if enabled {
+            Task {
+                let granted = await NotificationAndBgService.requestNotificationPermission()
+                notificationsEnabled = granted
+                UserDefaults.standard.set(granted, forKey: "np_notifications_enabled")
+                showToast(
+                    granted ? "Arka plan kesinti ve CRC uyarı bildirimleri açıldı." : "Bildirim izni verilmedi.",
+                    isError: !granted
+                )
+            }
+        } else {
+            notificationsEnabled = false
+            UserDefaults.standard.set(false, forKey: "np_notifications_enabled")
+            showToast("Bildirimler kapatıldı.", isError: false)
+        }
+    }
+
+    func syncCompanionSnapshot() async {
+        guard !isSyncingCompanion else { return }
+        isSyncingCompanion = true
+        companionError = nil
+        defer { isSyncingCompanion = false }
+        UserDefaults.standard.set(companionHostInput, forKey: "np_companion_host")
+        UserDefaults.standard.set(companionPortInput, forKey: "np_companion_port")
+        UserDefaults.standard.set(companionTokenInput, forKey: "np_companion_token")
+        do {
+            let snap = try await companionService.fetchSnapshot(
+                host: companionHostInput,
+                port: companionPortInput,
+                token: companionTokenInput
+            )
+            companionSnapshot = snap
+            showToast("PC (\(snap.pcName)) ile yerel ağ verisi eşlendi.", isError: false)
+        } catch {
+            companionError = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func syncWidgetSnapshot() {
+        let diag = activeDiagnosis
+        let last = history.last
+        let snap = WidgetSnapshot(
+            healthScore: diag?.healthScore ?? 100,
+            statusLabel: diag?.headline ?? "Sağlıklı",
+            connectionKind: pathSnapshot.connectionType.rawValue,
+            modemMs: last?.gateway.avgMs,
+            internetMs: last?.internet.avgMs,
+            dnsMs: last?.dnsMs,
+            snrDownDb: modemState.dslStats?.snrDownDb,
+            crcRatePerMin: dslTrendSummary?.crcPerMinute,
+            trendStatus: (dslTrendSummary?.isCriticalTrend ?? false) ? "critical" : (dslTrendSummary?.earlyWarning != nil ? "rising" : "stable"),
+            opticalRxDbm: modemState.dslStats?.opticalRxDbm,
+            updatedAt: Date()
+        )
+        AppGroupStore.saveSnapshot(snap)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func runBackgroundRefresh() async -> Bool {
+        let inet = await LatencyProbeService.measureTCPLatency(host: "1.1.1.1", port: 443, count: 2, timeoutSec: 2.0)
+        var snap = AppGroupStore.loadSnapshot()
+        snap.internetMs = inet.avgMs
+        snap.updatedAt = Date()
+        if !inet.reachable {
+            snap.healthScore = min(snap.healthScore, 35)
+            snap.statusLabel = "İnternet Kesintisi"
+            if notificationsEnabled {
+                await NotificationAndBgService.sendLocalAlert(
+                    id: "netpulse_wan_down",
+                    title: "NetPulse: İnternet Erişimi Yok",
+                    body: "Arka plan kontrolünde dış ağ yanıt vermedi."
+                )
+            }
+        }
+        if let creds = vault.load() {
+            let cli = ModemClientRegistry.client(for: creds.vendor ?? modemState.vendor)
+            let stats = await cli.readDslStats(host: creds.host, username: creds.username, password: creds.password)
+            if stats.connected {
+                await storage.recordDslSample(stats)
+                let samples = await storage.recentDslSamples(limit: 60)
+                let trend = DslTrendAnalyzer.analyze(samples: samples)
+                snap.snrDownDb = stats.snrDownDb
+                snap.crcRatePerMin = trend.crcPerMinute
+                snap.trendStatus = trend.isCriticalTrend ? "critical" : (trend.earlyWarning != nil ? "rising" : "stable")
+                snap.opticalRxDbm = stats.opticalRxDbm
+                if trend.isCriticalTrend, let warn = trend.earlyWarning, notificationsEnabled {
+                    await NotificationAndBgService.sendLocalAlert(
+                        id: "netpulse_crc_burst",
+                        title: "NetPulse: DSL Kopma Riski",
+                        body: warn
+                    )
+                }
+            }
+        }
+        AppGroupStore.saveSnapshot(snap)
+        WidgetCenter.shared.reloadAllTimelines()
+        return true
+    }
+
+    private func startLiveActivity(
+        kind: String,
+        phaseTitle: String,
+        detail: String,
+        remainingSeconds: Int
+    ) -> Activity<NetPulseLiveActivityAttributes>? {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+        let attrs = NetPulseLiveActivityAttributes(activityKind: kind)
+        let state = NetPulseLiveActivityAttributes.ContentState(
+            phaseTitle: phaseTitle,
+            detail: detail,
+            progress: 0.1,
+            remainingSeconds: remainingSeconds,
+            isCompleted: false
+        )
+        return try? Activity.request(attributes: attrs, content: .init(state: state, staleDate: nil))
+    }
+
+    private func endLiveActivity(
+        _ activity: Activity<NetPulseLiveActivityAttributes>?,
+        phaseTitle: String,
+        detail: String,
+        isCompleted: Bool
+    ) async {
+        guard let activity else { return }
+        let finalState = NetPulseLiveActivityAttributes.ContentState(
+            phaseTitle: phaseTitle,
+            detail: detail,
+            progress: 1.0,
+            remainingSeconds: 0,
+            isCompleted: isCompleted
+        )
+        await activity.end(.init(state: finalState, staleDate: nil), dismissalPolicy: .after(.now + 8))
+    }
+
+    private func runRebootLiveActivity() async {
+        let total = 75
+        guard let activity = startLiveActivity(
+            kind: "modem_reboot",
+            phaseTitle: "Modem Yeniden Başlatılıyor",
+            detail: "DSL / PPPoE senkronizasyonu bekleniyor...",
+            remainingSeconds: total
+        ) else { return }
+
+        for elapsed in stride(from: 5, through: total, by: 5) {
+            try? await Task.sleep(for: .seconds(5))
+            let rem = max(0, total - elapsed)
+            let state = NetPulseLiveActivityAttributes.ContentState(
+                phaseTitle: "Modem Yeniden Başlatılıyor",
+                detail: rem > 0 ? "Hat senkronize ediliyor..." : "Bağlantı kontrol ediliyor...",
+                progress: Double(elapsed) / Double(total),
+                remainingSeconds: rem,
+                isCompleted: false
+            )
+            await activity.update(.init(state: state, staleDate: nil))
+        }
+        await endLiveActivity(
+            activity,
+            phaseTitle: "Modem Hazır",
+            detail: "Yeniden başlatma süresi tamamlandı.",
+            isCompleted: true
+        )
     }
 
     func showToast(_ text: String, isError: Bool) {

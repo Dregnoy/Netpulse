@@ -10,6 +10,8 @@ struct ModemControlView: View {
             keychainCard
             dslTelemetryCard
             dslTrendCard
+            pcCompanionCard
+            backgroundAndSiriCard
         }
     }
 
@@ -292,6 +294,112 @@ struct ModemControlView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.npBg)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var pcCompanionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Windows PC Eşleştirme (LAN Companion)")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                if let snap = vm.companionSnapshot {
+                    StatusPill(text: snap.pcName, tone: .safe)
+                }
+            }
+            Text("Windows NetPulse → Ayarlar → iPhone Yerel Eşleştirme açıldığında PC IP ve Token ile ARP cihazları, Wi-Fi kanalları ve ağır süreçleri burada görün.")
+                .font(.caption)
+                .foregroundStyle(Color.npMuted)
+
+            HStack(spacing: 8) {
+                TextField("PC Yerel IP (örn. 192.168.1.35)", text: $vm.companionHostInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.decimalPad)
+                    .font(.system(.caption, design: .monospaced))
+                    .padding(8)
+                    .background(Color.npBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                TextField("Port", value: $vm.companionPortInput, format: .number)
+                    .keyboardType(.numberPad)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(width: 70)
+                    .padding(8)
+                    .background(Color.npBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            SecureField("Eşleştirme Anahtarı (Bearer Token)", text: $vm.companionTokenInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.system(.caption, design: .monospaced))
+                .padding(8)
+                .background(Color.npBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Button {
+                Task { await vm.syncCompanionSnapshot() }
+            } label: {
+                Label(vm.isSyncingCompanion ? "Eşleniyor..." : "PC ile Eşle & Veriyi Çek", systemImage: "laptopcomputer.and.iphone")
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.npBlue)
+            .disabled(vm.isSyncingCompanion)
+
+            if let err = vm.companionError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(Color(red: 252 / 255, green: 165 / 255, blue: 165 / 255))
+            }
+
+            if let snap = vm.companionSnapshot {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("PC Skor: \(snap.healthScore)/100 • \(snap.headline)")
+                        .font(.caption.weight(.semibold))
+                    if let ch = snap.wifiChannels, ch.supported {
+                        Text("Önerilen Wi-Fi Kanalı: 2.4 GHz -> \(ch.recommended24ghz.map(String.init) ?? "—") • 5 GHz -> \(ch.recommended5ghz.map(String.init) ?? "—")")
+                            .font(.caption2)
+                            .foregroundStyle(Color.npMuted)
+                    }
+                    if !snap.lanDevices.isEmpty {
+                        Text("Yerel Ağ Cihazları (\(snap.lanDevices.count)): " + snap.lanDevices.prefix(5).map { "\($0.ip)\($0.vendor.map { " (\($0))" } ?? "")" }.joined(separator: ", "))
+                            .font(.caption2)
+                            .foregroundStyle(Color.npMuted)
+                    }
+                    if !snap.heavyProcesses.isEmpty {
+                        Text("Yoğun PC Süreçleri: " + snap.heavyProcesses.prefix(3).map { "\($0.name) (↓\(String(format: "%.1f", $0.downloadMbps)) Mbps)" }.joined(separator: ", "))
+                            .font(.caption2)
+                            .foregroundStyle(Color.npMuted)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.npBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .npCard()
+    }
+
+    private var backgroundAndSiriCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Arka Plan Takibi, Bildirimler & Siri")
+                .font(.subheadline.weight(.bold))
+            Toggle(
+                "Kesinti ve Kritik CRC Bildirimleri",
+                isOn: Binding(
+                    get: { vm.notificationsEnabled },
+                    set: { vm.toggleNotifications($0) }
+                )
+            )
+            .font(.caption)
+            Text("iOS arka plan yenilemesinde internet kesintisi veya kritik ΔCRC/dk artışı görülürse yerel bildirim gönderir. Siri'ye \"NetPulse ile interneti kontrol et\" diyebilirsiniz.")
+                .font(.caption2)
+                .foregroundStyle(Color.npMuted)
+        }
+        .npCard()
     }
 
     private var upnpSummaryLine: String {
